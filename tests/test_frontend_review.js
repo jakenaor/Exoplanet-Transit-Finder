@@ -534,15 +534,39 @@ Assert.equal(RunApp('CurrentPlanetAssessment()'), null, 'inspection has no fallb
 Assert.match(GrabThing('Assessment').innerHTML, /Data inspection/);
 Assert.doesNotMatch(GrabThing('Assessment').innerHTML, /ScoreTrack|ScoreFill|Candidate score/);
 Assert.doesNotMatch(GrabThing('Metrics').innerHTML, /Orbital period|Supported events|SDE|Radius ratio/);
-Assert.match(GrabThing('SearchUnavailable').textContent, /22.*50/);
-Assert.equal(GrabThing('SearchModeInput').disabled, true);
-Assert.equal(GrabThing('StrictnessInput').disabled, true);
+Assert.match(GrabThing('SearchUnavailable').textContent, /Saved inspection.*22.*50.*current search minimum is 14/);
+Assert.equal(GrabThing('SearchModeInput').disabled, false, 'legacy 22-point inspections can be searched again');
+Assert.equal(GrabThing('StrictnessInput').disabled, false);
 Assert.equal(GrabThing('ModelControl').hidden, true);
 Assert.equal(GrabThing('ExportCsvButton').disabled, false);
 Assert.equal(GrabThing('ExportCsvButton').textContent, 'Light curve CSV');
 for (const Button of FakeViewButtons)
   Assert.equal(Button.disabled, Button.dataset.view !== 'raw', `${Button.dataset.view} availability follows inspection mode`);
 Assert.ok(CanvasDoodles.filter(Call => Call[0] === 'arc').length >= 22, 'each retained measurement is visible');
+
+//MARK: current cutoff and old saved inspections
+RunApp(`
+  CurrResult = {...InspectionFixture, search_requirements: {minimum_samples:14, usable_samples:22},
+                review_reason:'View-only mode was selected.'};
+  MainResult = CurrResult;
+  ShowCurveResult(CurrResult);
+`);
+Assert.equal(GrabThing('SearchModeInput').disabled, false, '22 points can be searched under the current 14-point cutoff');
+Assert.equal(GrabThing('ResetDetectionButton').disabled, false);
+Assert.equal(RunApp('CurrView'), 'raw', 'explicit view-only still shows measurements');
+RunApp(`
+  globalThis.TinyInspectionFixture = {...InspectionFixture, total_points:13,
+    search_requirements:{minimum_samples:14, usable_samples:13},
+    review_reason:'Only 13 usable samples remain; transit search requires at least 14.',
+    plot:Object.fromEntries(Object.entries(InspectionFixture.plot).map(([Key, Values]) => [Key, Values.slice(0,13)]))};
+  CurrResult = TinyInspectionFixture;
+  MainResult = CurrResult;
+  ShowCurveResult(CurrResult);
+`);
+Assert.equal(GrabThing('SearchModeInput').disabled, true, '13 points still disable period-search controls');
+Assert.match(GrabThing('SearchUnavailable').textContent, /13.*14/);
+RunApp('CurrResult = InspectionFixture; MainResult = CurrResult; ShowCurveResult(CurrResult);');
+Assert.equal(GrabThing('SearchModeInput').disabled, false, 'older inspection metadata does not block a new search');
 
 //MARK: supplied error bars
 CanvasDoodles.length = 0;
@@ -610,7 +634,7 @@ for (const Mode of ['tls', 'bls'])
   RunApp('UpdateDetectionReadouts();');
   Assert.equal(GrabThing('TlsOptions').hidden, Mode !== 'tls');
   GrabThing('TlsThreadsInput').disabled = true;
-  RunApp('CurrResult = InspectionFixture; UpdateCurveTools();');
+  RunApp('CurrResult = TinyInspectionFixture; UpdateCurveTools();');
   Assert.equal(GrabThing('SearchModeInput').disabled, true);
   Assert.equal(GrabThing('TlsOptions').hidden, Mode !== 'tls');
   RunApp('CurrResult = {transits:[]}; UpdateCurveTools();');

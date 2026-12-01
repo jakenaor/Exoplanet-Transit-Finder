@@ -141,6 +141,35 @@ def MeasuredTlsProgress(Callback):
             Stats.tqdm = OriginalStats
 
 
+#MARK: tiny template thingy
+@Contextmanager
+def ResolvedTlsDurations(SampleCount):
+    # tls 1.32 includes zero-point templates on sparse curves, then its cache crashes.
+    # keep the reference templates and search; just skip widths it cannot sample.
+    with _PROGRESS_LOCK:
+        Module = Importlib.import_module("transitleastsquares.main")
+        Original = Module.duration_grid
+        Support = {"sample_count": int(SampleCount), "omitted_zero_width_templates": 0}
+
+        def DurationGrid(*Args, **Kwargs):
+            Durations = Np.asarray(Original(*Args, **Kwargs), dtype=float)
+            Widest = float(Np.max(Durations))
+            CacheWidth = int(Widest * SampleCount)
+            CacheWidth += CacheWidth % 2
+            Widths = (Durations / Widest * CacheWidth).astype(int)
+            Retained = Durations[Widths >= 1]
+            Support["omitted_zero_width_templates"] = int(Np.count_nonzero(Widths < 1))
+            if not Retained.size:
+                raise ValueError("TLS has no sampled transit templates for these data and stellar priors.")
+            return Retained
+
+        Module.duration_grid = DurationGrid
+        try:
+            yield Support
+        finally:
+            Module.duration_grid = Original
+
+
 #MARK: result helpers
 def FiniteNumber(Value):
     if Value is None or isinstance(Value, (bool, Np.bool_)):
@@ -792,10 +821,11 @@ def RunTlsSearch(Time, Flux, Options, ProgressCallback=None, **LegacyOptions):
 
     Time = Np.asarray(Time, dtype=float)
     Flux = Np.asarray(Flux, dtype=float)
-    if Time.size < 20 or Flux.size != Time.size:
-        raise ValueError("TLS needs at least 20 matching time/flux samples.")
+    if Time.size < 14 or Flux.size != Time.size:
+        raise ValueError("TLS needs at least 14 matching time/flux samples.")
 
-    TimeOrigin = float(Time[0])
+    # tls drops times <= 0; start at day 1 so the first real point survives.
+    TimeOrigin = float(Time[0]) - 1.0
     RelativeTime = Time - TimeOrigin
     SuppliedUncertainty = Options.get("_normalized_flux_uncertainty")
     Uncertainty = Np.asarray(SuppliedUncertainty, dtype=float) if SuppliedUncertainty is not None else None
@@ -840,7 +870,7 @@ def RunTlsSearch(Time, Flux, Options, ProgressCallback=None, **LegacyOptions):
         Kwargs["limb_dark"] = "quadratic"
 
     #MARK: tls funcs
-    with MeasuredTlsProgress(ProgressCallback) as ReportsTrials:
+    with MeasuredTlsProgress(ProgressCallback) as ReportsTrials, ResolvedTlsDurations(Time.size) as TemplateSupport:
         Kwargs["show_progress_bar"] = ReportsTrials
         Results = Model.power(**Kwargs)
     Period = FiniteNumber(getattr(Results, "period", None))
@@ -1075,6 +1105,7 @@ def RunTlsSearch(Time, Flux, Options, ProgressCallback=None, **LegacyOptions):
             "template_source": TemplateSource,
         },
         "engine": TlsEngineVersion(),
+        "template_sampling": TemplateSupport,
         "parameters": Kwargs,
         "actual_period_grid": ActualPeriodBounds,
         "effective_stellar_priors": {

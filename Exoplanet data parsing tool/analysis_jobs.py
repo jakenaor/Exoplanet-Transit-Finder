@@ -24,7 +24,7 @@ from analysis import RunCurve
 #MARK: core stuffs
 TERMINAL_STATES = {"completed", "failed", "cancelled"}
 RESULT_SCHEMA_VERSION = 2
-ANALYSIS_VERSION = "2026.11.17.2"
+ANALYSIS_VERSION = "2026.12.01.1"
 APP_VERSION = "69"
 PROGRESS_FIELDS = ("completed_trials", "total_trials", "estimated_remaining_seconds",
                    "eta_lower_seconds", "eta_upper_seconds", "eta_scope", "work_completed",

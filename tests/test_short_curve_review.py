@@ -14,8 +14,8 @@ import analysis as Analysis
 
 #MARK: short curves
 class ShortCurveReviewTests(Unittest.TestCase):
-    def testTwoThroughFortyNineSamplesNeverReachSearchOrDipDetection(self):
-        for Count in (2, 3, 18, 49):
+    def testTwoThroughThirteenSamplesNeverReachSearchOrDipDetection(self):
+        for Count in (2, 3, 12, 13):
             for SearchMode in ("tls", "bls"):
                 with self.subTest(samples=Count, mode=SearchMode), \
                         Mock.patch.object(Analysis, "DetectTransits", side_effect=AssertionError("search ran")), \
@@ -29,7 +29,7 @@ class ShortCurveReviewTests(Unittest.TestCase):
                     self.assertTrue(Result["review_only"])
                     self.assertEqual(Result["analysis_mode"], "inspection")
                     self.assertEqual(Result["search_status"], "not_run")
-                    self.assertEqual(Result["search_requirements"], {"minimum_samples": 50, "usable_samples": Count})
+                    self.assertEqual(Result["search_requirements"], {"minimum_samples": 14, "usable_samples": Count})
                     self.assertIn(str(Count), Result["review_reason"])
                     self.assertEqual(Stages, ["preparing", "building", "finalizing"])
                     self.assertEqual(Result["plot"]["raw_flux"], Flux.tolist())
@@ -98,24 +98,102 @@ class ShortCurveReviewTests(Unittest.TestCase):
             Result = Analysis.RunCurve([1, 2, 3], [3, 2, 1], {"_flux_uncertainty": Errors})
             self.assertEqual(Result["plot"]["flux_uncertainty"], [None, None, None])
 
-    def testFiftySamplesStillEnterTheExistingPeriodSearch(self):
+    def testFourteenAndLargerCurvesEnterThePeriodSearch(self):
         class SearchReached(Exception):
             pass
 
-        for SearchMode in ("tls", "bls"):
-            with self.subTest(mode=SearchMode), \
-                    Mock.patch.object(Analysis, "DetectTransits", side_effect=SearchReached), \
-                    Mock.patch.object(Analysis, "_MakeReviewThing", side_effect=AssertionError("review path ran")):
-                with self.assertRaises(SearchReached):
-                    Analysis.RunCurve(Np.linspace(1, 2, 50), Np.ones(50), {"search_mode": SearchMode})
+        for Count in (14, 18, 49, 50):
+            for SearchMode in ("tls", "bls"):
+                with self.subTest(samples=Count, mode=SearchMode), \
+                        Mock.patch.object(Analysis, "DetectTransits", side_effect=SearchReached), \
+                        Mock.patch.object(Analysis, "_MakeReviewThing", side_effect=AssertionError("review path ran")):
+                    with self.assertRaises(SearchReached):
+                        Analysis.RunCurve(Np.linspace(1, 2, Count), Np.ones(Count), {"search_mode": SearchMode})
+
+    #MARK: actually run the tiny thing
+    def testFourteenRealMeasurementsSearchWithoutPaddingOrInventingSupport(self):
+        import tls_search as TlsSearch
+        from session_cache import ValidateResult
+        from importlib import import_module as ImportModule
+
+        Time = Np.arange(14, dtype=float)
+        Flux = 1 + 1e-4 * Np.array([0, 1, -1, 2, -2, 1, 0, -1, 2, -2, 1, 0, 1, -1])
+        Flux[[1, 5, 9]] -= .02
+        OriginalEngine = TlsSearch.Transitleastsquares
+        OriginalGrid = ImportModule("transitleastsquares.main").duration_grid
+        Models = []
+
+        def CaptureEngine(*Args, **Kwargs):
+            Model = OriginalEngine(*Args, **Kwargs)
+            Models.append(Model)
+            return Model
+
+        for Mode in ("tls", "bls"):
+            with self.subTest(mode=Mode), Mock.patch.object(TlsSearch, "Transitleastsquares", side_effect=CaptureEngine):
+                Result = Analysis.RunCurve(Time, Flux, {"search_mode": Mode, "tls_threads": 1})
+                self.assertFalse(Result.get("review_only", False))
+                self.assertEqual(Result["total_points"], 14)
+                self.assertEqual(Result["period_method"], Mode.upper())
+                self.assertGreater(Result["periodogram"]["point_count"], 0)
+                Low, High = Analysis.PeriodSearchBounds(1, 13)
+                self.assertGreaterEqual(Result["period"], Low)
+                self.assertLessEqual(Result["period"], High)
+                Np.testing.assert_array_equal(Result["plot"]["time"], Time)
+                self.assertNotEqual(Result["planet_assessment"]["status"], "strong_candidate")
+                ValidateResult(Result)
+                Json.dumps(Result, allow_nan=False)
+                if Mode == "tls":
+                    self.assertGreater(len(Result["transits"]), 0)
+                    self.assertEqual(Result["tls"]["template_sampling"]["sample_count"], 14)
+                    self.assertGreater(Result["tls"]["template_sampling"]["omitted_zero_width_templates"], 0)
+        self.assertEqual(len(Models), 1)
+        Np.testing.assert_array_equal(Models[0].t, Time + 1)
+        self.assertEqual(len(Models[0].y), 14)
+        self.assertIs(ImportModule("transitleastsquares.main").duration_grid, OriginalGrid)
+        with Mock.patch.object(Analysis, "BoxLeastSquares", None):
+            Fallback = Analysis.EstimatePeriodWithBls(Time, Flux)
+        self.assertEqual(Fallback["method"], "binned BLS fallback")
+        self.assertGreater(Fallback["periodogram"]["point_count"], 0)
+
+    def testTlsDurationGridIsRestoredWhenSearchFails(self):
+        import tls_search as TlsSearch
+        from importlib import import_module as ImportModule
+
+        Module = ImportModule("transitleastsquares.main")
+        OriginalGrid = Module.duration_grid
+        Engine = Mock.Mock()
+        Engine.power.side_effect = RuntimeError("test engine failure")
+        for Callback in (None, lambda Details: None):
+            with self.subTest(progress=Callback is not None), \
+                    Mock.patch.object(TlsSearch, "Transitleastsquares", return_value=Engine):
+                with self.assertRaisesRegex(RuntimeError, "test engine failure"):
+                    TlsSearch.RunTlsSearch(Np.arange(14), Np.ones(14),
+                                          {"period_min": 2, "period_max": 4}, ProgressCallback=Callback)
+                self.assertIs(Module.duration_grid, OriginalGrid)
 
     def testInvalidMeasurementsStillFailAndDirectTlsGuardStaysInPlace(self):
         for Time, Flux in (([], []), ([1], [1]), ([1, 1], [1, 2]), ([2, 1], [1, 2]),
                            ([1, 2], [1]), ([1, 2], [1, float("nan")])):
             with self.subTest(time=Time, flux=Flux), self.assertRaises(ValueError):
                 Analysis.RunCurve(Time, Flux)
-        with self.assertRaisesRegex(ValueError, "at least 50"):
-            Analysis.EstimatePeriodWithTls(Np.arange(49), Np.ones(49))
+        with self.assertRaisesRegex(ValueError, "at least 14"):
+            Analysis.EstimatePeriodWithTls(Np.arange(13), Np.ones(13))
+
+    def testShortAutomaticBoundsLeaveRoomWithoutOverridingExplicitLimits(self):
+        Low, High = Analysis.PeriodSearchBounds(1, 13)
+        self.assertGreaterEqual(Low, 2)
+        self.assertLess(Low, High)
+        self.assertLessEqual(High, 13 / 3)
+        DurationLow, DurationHigh = Analysis.ConstrainDurationBounds(
+            1, Low, *Analysis.DurationSearchBounds(1, 13))
+        self.assertGreater(DurationLow, 0)
+        self.assertLess(DurationLow, DurationHigh)
+        self.assertLessEqual(DurationHigh, Low / 2)
+        self.assertEqual(Analysis.PeriodSearchBounds(.001, 24), (.5, 8))
+        self.assertEqual(Analysis.PeriodSearchBounds(1, 13, {"min_period": 6, "max_period": 8}), (6, 8))
+        self.assertEqual(Analysis.ConstrainDurationBounds(1, Low, 2, 3, {"min_duration": 2})[0], 2)
+        with self.assertRaisesRegex(ValueError, "minimum number of transits"):
+            Analysis.EstimatePeriodWithTls(Np.arange(14), Np.ones(14), {"min_period": 6})
 
 
 #MARK: observation viewer and gaps

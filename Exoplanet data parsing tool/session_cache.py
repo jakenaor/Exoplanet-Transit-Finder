@@ -110,7 +110,8 @@ def _ValidateInspectionResult(Result, Plot, FileName):
     Requirements = Result.get("search_requirements")
     if (not isinstance(Requirements, dict)
             or type(Requirements.get("minimum_samples")) is not int
-            or Requirements["minimum_samples"] != 50
+            # keep inspections saved before the 14-point cutoff readable too.
+            or Requirements["minimum_samples"] not in (14, 50)
             or type(Requirements.get("usable_samples")) is not int
             or Requirements["usable_samples"] != len(Time)):
         Invalid("has inconsistent sample counts")

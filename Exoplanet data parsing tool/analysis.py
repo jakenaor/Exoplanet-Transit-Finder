@@ -24,7 +24,7 @@ except Exception:
 #MARK: core stuffs
 MAX_PLOT_POINTS = 12000
 MAX_PERIODOGRAM_POINTS = 1600
-MIN_PERIOD_SEARCH_SAMPLES = 50
+MIN_PERIOD_SEARCH_SAMPLES = 14
 DEFAULT_DETECTION_OPTIONS = {
     "strictness": 1.0,
     "smoothing": 1.0,
@@ -199,6 +199,10 @@ def RunCurve(Time, Flux, Options=None, ProgressCallback=None, **LegacyOptions):
     #MARK: transit checks
     ReportProgress("vetting", "Calculating diagnostics")
     Diagnostics, Warnings = BuildCandidateDiagnostics(DisplayTransits, Detection, TimeReference, ObservedRanges)
+    FittedDuration = FiniteNumber(Detection.get("period_duration"))
+    if FittedDuration is not None and FittedDuration < Cadence * 2.0:
+        Warnings.append({"severity": "caution", "title": "Transit shape is undersampled",
+                         "detail": "The fitted duration spans fewer than two typical sample intervals. The period and transit shape need denser observations to check."})
     if SearchMode == "tls" and ExposureMetadata["unknown_rows"]:
         Warnings.append({"severity": "info", "title": "Unknown exposure duration",
                          "detail": "Some or all sample exposure durations are unknown. Template refinement uses an instantaneous approximation for those rows; cadence is not treated as exposure, and duration uncertainty excludes this systematic. Supply an exposure in seconds when known."})
@@ -334,7 +338,7 @@ def RunCurve(Time, Flux, Options=None, ProgressCallback=None, **LegacyOptions):
             for Event in Supported:
                 Center = Event["center"] + Prev["time_reference"]
                 Retained &= Np.abs(Time - Center) > Event["duration"] * 0.65
-            if Np.count_nonzero(Retained) < 50:
+            if Np.count_nonzero(Retained) < MIN_PERIOD_SEARCH_SAMPLES:
                 StopReason = "Too few unmasked observations remain."
                 break
             ReportProgress("tls_search", f"Searching residual observations for signal {SignalIndex + 1}")
@@ -789,7 +793,12 @@ def ChiSquaredTransitProbability(Time, FlattenedFlux, Period, Duration, TransitT
 def PeriodSearchBounds(Cadence, FullSpan, Options=None):
     AutoMinPeriod = max(Cadence * 20.0, 0.5)
     MinimumTransits = int((Options or {}).get("tls_min_transits", 3))
-    AutoMaxPeriod = max(AutoMinPeriod * 1.5, FullSpan / max(MinimumTransits, 2))
+    SupportedMaxPeriod = FullSpan / max(MinimumTransits, 2)
+    AutoMaxPeriod = max(AutoMinPeriod * 1.5, SupportedMaxPeriod)
+    if AutoMinPeriod >= SupportedMaxPeriod:
+        # the old 20-cadence floor leaves no search room on a short curve.
+        AutoMinPeriod = max(Cadence * 2.0, SupportedMaxPeriod / 2.0)
+        AutoMaxPeriod = SupportedMaxPeriod
     MinPeriod = AutoMinPeriod
     MaxPeriod = AutoMaxPeriod
     if Options:
@@ -890,12 +899,15 @@ def ConstrainDurationBounds(Cadence, MinPeriod, MinDuration, MaxDuration, Option
         if Options and Options.get("min_duration") is not None:
             return MinDuration, MaxDuration
         MinDuration = max(Cadence * 2.0, MaxDuration * 0.2)
+        if MinDuration >= MaxDuration:
+            # sparse sampling can leave a dip shorter than the point spacing.
+            MinDuration = MaxDuration * 0.5
     return MinDuration, MaxDuration
 
 
 #MARK: bls funcs
 def EstimatePeriodWithBinnedBls(Time, Flux, Options=None):
-    if len(Time) < 50:
+    if len(Time) < MIN_PERIOD_SEARCH_SAMPLES:
         return None
 
     Cadence = float(Np.median(Np.diff(Time))) if len(Time) > 1 else 1.0
@@ -1028,7 +1040,7 @@ def EstimatePeriodWithBinnedBls(Time, Flux, Options=None):
 
 #MARK: bls funcs
 def EstimatePeriodWithBls(Time, Flux, Options=None):
-    if BoxLeastSquares is None or len(Time) < 50:
+    if BoxLeastSquares is None or len(Time) < MIN_PERIOD_SEARCH_SAMPLES:
         return EstimatePeriodWithBinnedBls(Time, Flux, Options)
 
     Cadence = float(Np.median(Np.diff(Time))) if len(Time) > 1 else 1.0
@@ -1138,8 +1150,8 @@ def NormalizedFluxForTls(Time, Flux):
 
 #MARK: tls funcs
 def EstimatePeriodWithTls(Time, Flux, Options=None, ProgressCallback=None):
-    if len(Time) < 50:
-        raise ValueError("TLS needs at least 50 finite light-curve samples.")
+    if len(Time) < MIN_PERIOD_SEARCH_SAMPLES:
+        raise ValueError(f"TLS needs at least {MIN_PERIOD_SEARCH_SAMPLES} finite light-curve samples.")
     if Options is None:
         Options = dict(DEFAULT_DETECTION_OPTIONS)
 

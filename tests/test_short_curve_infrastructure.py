@@ -106,9 +106,11 @@ class InspectionCacheTests(Unittest.TestCase):
     def testShortInspectionRoundTripsWithoutAddingScientificFindings(self):
         with Tempfile.TemporaryDirectory() as Folder:
             Cache = SessionCache(Folder)
-            for Count in (2, 3, 49):
-                with self.subTest(rows=Count):
+            for Minimum, Count in ((50, 2), (50, 3), (50, 49), (14, 2), (14, 13), (14, 22)):
+                with self.subTest(minimum=Minimum, rows=Count):
                     Result = InspectionResult(Count)
+                    Result["search_requirements"]["minimum_samples"] = Minimum
+                    Result["search_reason"] = f"Period search requires at least {Minimum} samples."
                     State = {"results": [{"file_name": "short.csv", "result": Result}]}
                     Cache.save("inspection_12345678", State)
                     Loaded = Cache.load("inspection_12345678")["state"]["results"][0]["result"]

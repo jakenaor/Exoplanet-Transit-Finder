@@ -94,6 +94,10 @@ if u dont want the whole batch competing with everything else on your computer
 if u set them for a focused test, clear them before switching to another target.
 TLS can take a while, especially with a large file or a wide search range
 
+TLS and BLS searches start at **14 usable data points** now. fewer points open
+in the observation viewer instead. 14 is enough to try a fit; the data still
+need to cover repeated dips, and a sparse fit needs checking before u trust it
+
 to run a batch, select multiple CSVs together before clicking **Analyze files**.
 use **Batch Results → Processed file** to switch between finished results while
 the remaining files keep running. wait for the batch to finish or cancel it

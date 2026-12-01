@@ -336,8 +336,11 @@ function IsShortCurve(Result = CurrResult)
 //MARK: inspection reason
 function InspectionReason(Result = CurrResult)
 {
-  return Result?.review_reason || Result?.search_reason ||
-         'This curve is available for inspection. Transit search was not run.';
+  const Reason = Result?.review_reason || Result?.search_reason ||
+                 'This curve is available for inspection. Transit search was not run.';
+  if (Result?.search_requirements?.minimum_samples > 14)
+    return `Saved inspection: ${Reason} The current search minimum is 14 usable points; analyze again to try it.`;
+  return Reason;
 }
 
 //MARK: measured median
@@ -369,7 +372,8 @@ function UpdateCurveTools()
     Button.title = Button.disabled ? InspectionReason() : '';
     Button.classList.toggle("Active", Button.dataset.view === CurrView);
   });
-  const ShortInput = Inspect && CurrResult.total_points < 50;
+  // old saved inspections can still mention 50; reruns use the current cutoff.
+  const ShortInput = Inspect && CurrResult.total_points < 14;
   if (ShortInput)
   {
     if (InspectionControlState === null)
